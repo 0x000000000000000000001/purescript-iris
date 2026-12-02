@@ -20,6 +20,10 @@ pub fn run() -> ! {
 }
 
 fn run_program() -> i32 {
+    let raw_args: Vec<std::ffi::OsString> = env::args_os().collect();
+    if raw_args.get(1).is_some_and(|arg| arg == "tcorefn") {
+        return tcorefn::driver::run_purs_compat_cli(&raw_args[2..]);
+    }
     let program = cli::Program::parse_with_diagnostics();
     match program.command {
         cli::Command::Format(options) => format::run(options),

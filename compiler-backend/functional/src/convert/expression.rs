@@ -106,8 +106,14 @@ fn convert_expression_kind(
             ExpressionKind::Local { parameter }
         }
         checking_tree::ExpressionKind::TermApplication { function, argument } => {
+            let mut target = *function;
+            while let checking_tree::ExpressionKind::TypeApplication { function: inner, .. } =
+                checked.tree[target].kind
+            {
+                target = inner;
+            }
             if let checking_tree::ExpressionKind::Constructor { resolution } =
-                &checked.tree[*function].kind
+                &checked.tree[target].kind
             {
                 let &(file_id, term_id) = resolution;
                 if context.constructor_is_newtype(file_id, term_id)? {
@@ -117,6 +123,9 @@ fn convert_expression_kind(
             let function = convert_expression(context, *function)?;
             let argument = convert_expression(context, *argument)?;
             return context.typed_application(function, [argument], expression.type_id);
+        }
+        checking_tree::ExpressionKind::TypeApplication { function, .. } => {
+            return convert_expression(context, *function);
         }
         checking_tree::ExpressionKind::EvidenceApplication { function, evidence, constraint } => {
             if let Some(application) = context.service_application(expression_id)? {

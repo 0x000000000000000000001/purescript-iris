@@ -488,6 +488,9 @@ fn check_expression<Q>(
             checker.tasks.push(Task::Expression(*function, crumb));
             checker.tasks.push(Task::Expression(*argument, crumb));
         }
+        ExpressionKind::TypeApplication { function, .. } => {
+            checker.tasks.push(Task::Expression(*function, crumb));
+        }
         ExpressionKind::EvidenceApplication { function, constraint, .. } => {
             inspect_type(checker, *constraint, crumb);
             checker.tasks.push(Task::Expression(*function, crumb));

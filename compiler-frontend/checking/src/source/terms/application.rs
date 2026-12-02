@@ -1,7 +1,7 @@
 use building_types::QueryResult;
 
 use crate::context::CheckContext;
-use crate::core::substitute::{NameToType, SubstituteName};
+use crate::core::substitute::SubstituteName;
 use crate::core::{ForallBinder, Type, TypeId, normalise, unification};
 use crate::error::TypeErrorKind;
 use crate::evidence::EvidenceVarId;
@@ -18,12 +18,12 @@ pub struct UnanchoredApplication {
 }
 
 pub enum ImplicitApplication {
-    Type { result: TypeId },
+    Type { argument: TypeId, result: TypeId },
     Evidence { evidence: EvidenceVarId, constraint: TypeId, result: TypeId },
 }
 
 enum PendingImplicitApplication {
-    Type { result: TypeId },
+    Type { argument: TypeId, result: TypeId },
     Constraint { constraint: TypeId, result: TypeId },
 }
 
@@ -135,23 +135,22 @@ where
 ///
 /// Instantiation stops at a visible binder so that a following type
 /// application, such as `f @Int`, can still supply its argument.
-pub fn instantiate_callable_foralls<Q>(
+pub fn instantiate_callable_foralls_steps<Q>(
     state: &mut CheckState,
     context: &CheckContext<Q>,
     binder: ForallBinder,
-    mut body: TypeId,
-) -> QueryResult<TypeId>
+    body: TypeId,
+) -> QueryResult<Vec<(TypeId, TypeId)>>
 where
     Q: ExternalQueries,
 {
     let binder_kind = normalise::expand(state, context, binder.kind)?;
     let argument = state.fresh_unification(context.queries, binder_kind);
-
-    let mut bindings = NameToType::default();
-    bindings.insert(binder.name, argument);
+    let mut current = SubstituteName::one(state, context, binder.name, argument, body)?;
+    let mut steps = vec![(argument, current)];
 
     safe_loop! {
-        let expanded = normalise::expand(state, context, body)?;
+        let expanded = normalise::expand(state, context, current)?;
         let Type::Forall(binder_id, inner) = *context.lookup_type(expanded) else {
             break;
         };
@@ -159,14 +158,41 @@ where
         if binder.visible {
             break;
         }
-        let binder_kind = SubstituteName::many(state, context, &bindings, binder.kind)?;
-        let binder_kind = normalise::expand(state, context, binder_kind)?;
+        let binder_kind = normalise::expand(state, context, binder.kind)?;
         let argument = state.fresh_unification(context.queries, binder_kind);
-        bindings.insert(binder.name, argument);
-        body = inner;
+        current = SubstituteName::one(state, context, binder.name, argument, inner)?;
+        steps.push((argument, current));
     }
 
-    SubstituteName::many(state, context, &bindings, body)
+    Ok(steps)
+}
+
+pub fn instantiate_callable_foralls<Q>(
+    state: &mut CheckState,
+    context: &CheckContext<Q>,
+    binder: ForallBinder,
+    body: TypeId,
+) -> QueryResult<TypeId>
+where
+    Q: ExternalQueries,
+{
+    let steps = instantiate_callable_foralls_steps(state, context, binder, body)?;
+    Ok(steps.last().map(|&(_, result)| result).unwrap_or(body))
+}
+
+fn apply_type_instantiation_steps(
+    state: &mut CheckState,
+    mut expression: ElaboratedExpression,
+    steps: Vec<(TypeId, TypeId)>,
+) -> ElaboratedExpression {
+    for (argument, result) in steps {
+        let kind = tree::ExpressionKind::TypeApplication {
+            function: expression.expression,
+            argument,
+        };
+        expression = super::allocate_expression(state, result, kind);
+    }
+    expression
 }
 
 pub fn instantiate_expression<Q>(
@@ -182,7 +208,8 @@ where
         match *context.lookup_type(type_id) {
             Type::Forall(binder_id, body) => {
                 let binder = context.lookup_forall_binder(binder_id);
-                expression.type_id = instantiate_callable_foralls(state, context, binder, body)?;
+                let steps = instantiate_callable_foralls_steps(state, context, binder, body)?;
+                expression = apply_type_instantiation_steps(state, expression, steps);
             }
             Type::Constrained(constraint, result) => {
                 let evidence = state.push_wanted(constraint);
@@ -192,6 +219,42 @@ where
                     constraint,
                 };
                 expression = super::allocate_expression(state, result, kind);
+            }
+            _ => {
+                break Ok(expression);
+            }
+        }
+    }
+}
+
+pub fn instantiate_expression_without_type_app<Q>(
+    state: &mut CheckState,
+    context: &CheckContext<Q>,
+    mut expression: ElaboratedExpression,
+) -> QueryResult<ElaboratedExpression>
+where
+    Q: ExternalQueries,
+{
+    let mut allocated_evidence = false;
+    safe_loop! {
+        let type_id = normalise::expand(state, context, expression.type_id)?;
+        match *context.lookup_type(type_id) {
+            Type::Forall(binder_id, body) => {
+                let binder = context.lookup_forall_binder(binder_id);
+                expression.type_id = instantiate_callable_foralls(state, context, binder, body)?;
+                if allocated_evidence {
+                    state.checked.tree.set_expression_type(expression.expression, expression.type_id);
+                }
+            }
+            Type::Constrained(constraint, result) => {
+                let evidence = state.push_wanted(constraint);
+                let kind = tree::ExpressionKind::EvidenceApplication {
+                    function: expression.expression,
+                    evidence,
+                    constraint,
+                };
+                expression = super::allocate_expression(state, result, kind);
+                allocated_evidence = true;
             }
             _ => {
                 break Ok(expression);
@@ -236,9 +299,11 @@ where
     safe_loop! {
         match analyse_callable_head(state, context, function)? {
             CallableAnalysis::Forall { binder, body } => {
-                let result = instantiate_callable_foralls(state, context, binder, body)?;
-                implicit.push(PendingImplicitApplication::Type { result });
-                function = result;
+                let steps = instantiate_callable_foralls_steps(state, context, binder, body)?;
+                for &(argument, result) in &steps {
+                    implicit.push(PendingImplicitApplication::Type { argument, result });
+                    function = result;
+                }
             }
             CallableAnalysis::Constraint { constraint, result } => {
                 implicit.push(PendingImplicitApplication::Constraint { constraint, result });
@@ -246,8 +311,8 @@ where
             }
             CallableAnalysis::Function { argument, result } => {
                 let implicit = implicit.into_iter().map(|application| match application {
-                    PendingImplicitApplication::Type { result } => {
-                        ImplicitApplication::Type { result }
+                    PendingImplicitApplication::Type { argument, result } => {
+                        ImplicitApplication::Type { argument, result }
                     }
                     PendingImplicitApplication::Constraint { constraint, result } => {
                         let evidence = state.push_wanted(constraint);
@@ -275,13 +340,23 @@ where
 {
     let applications =
         unification::subtype_with_applications(state, context, expression.type_id, expected)?;
-    let applications = applications.into_iter().map(|application| match application {
-        unification::SubtypeApplication::Type { result } => ImplicitApplication::Type { result },
-        unification::SubtypeApplication::Evidence { evidence, constraint, result } => {
-            ImplicitApplication::Evidence { evidence, constraint, result }
+    let mut current = expression;
+    for application in applications {
+        match application {
+            unification::SubtypeApplication::Type { result } => {
+                current.type_id = result;
+            }
+            unification::SubtypeApplication::Evidence { evidence, constraint, result } => {
+                let kind = tree::ExpressionKind::EvidenceApplication {
+                    function: current.expression,
+                    evidence,
+                    constraint,
+                };
+                current = super::allocate_expression(state, result, kind);
+            }
         }
-    });
-    Ok(materialize_implicit_applications(state, expression, applications))
+    }
+    Ok(current)
 }
 
 fn materialize_implicit_applications(
@@ -291,8 +366,12 @@ fn materialize_implicit_applications(
 ) -> ElaboratedExpression {
     for application in implicit {
         match application {
-            ImplicitApplication::Type { result } => {
-                expression.type_id = result;
+            ImplicitApplication::Type { argument, result } => {
+                let kind = tree::ExpressionKind::TypeApplication {
+                    function: expression.expression,
+                    argument,
+                };
+                expression = super::allocate_expression(state, result, kind);
             }
             ImplicitApplication::Evidence { evidence, constraint, result } => {
                 let kind = tree::ExpressionKind::EvidenceApplication {
@@ -372,7 +451,8 @@ where
     safe_loop! {
         match analyse_callable_head(state, context, function.type_id)? {
             CallableAnalysis::Forall { binder, body } => {
-                function.type_id = instantiate_callable_foralls(state, context, binder, body)?;
+                let steps = instantiate_callable_foralls_steps(state, context, binder, body)?;
+                function = apply_type_instantiation_steps(state, function, steps);
             }
             CallableAnalysis::Constraint { constraint, result } => {
                 let evidence = state.push_wanted(constraint);
@@ -421,12 +501,16 @@ where
                     let (argument, _) = types::check_kind(state, context, argument, binder_kind)?;
                     let result =
                         SubstituteName::one(state, context, binder.name, argument, body)?;
-                    let application =
-                        ElaboratedExpression { type_id: result, expression: function.expression };
+                    let kind = tree::ExpressionKind::TypeApplication {
+                        function: function.expression,
+                        argument,
+                    };
+                    let application = super::allocate_expression(state, result, kind);
                     break Ok(ApplicationStep::Applied(application));
                 }
 
-                function.type_id = instantiate_callable_foralls(state, context, binder, body)?;
+                let steps = instantiate_callable_foralls_steps(state, context, binder, body)?;
+                function = apply_type_instantiation_steps(state, function, steps);
             }
             Type::Constrained(constraint, result) => {
                 let evidence = state.push_wanted(constraint);

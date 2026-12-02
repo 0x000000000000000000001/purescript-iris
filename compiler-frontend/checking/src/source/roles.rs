@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ExternalQueries;
 use crate::context::CheckContext;
-use crate::core::{ForallBinder, Name, Role, Type, TypeId, normalise, signature};
+use crate::core::{ForallBinder, Name, Role, Type, TypeId, normalise, signature, toolkit};
 use crate::error::{ErrorCrumb, TypeErrorKind};
 use crate::state::CheckState;
 
@@ -177,14 +177,72 @@ where
             infer_roles(inference, kind, mode.child())?;
         }
 
-        Type::Application(function, argument) => {
-            let function_id = normalise::expand(inference.state, inference.context, function)?;
+        Type::Application(_, _) => {
+            let mut arguments = Vec::new();
+            let mut head = type_id;
+            loop {
+                head = normalise::expand(inference.state, inference.context, head)?;
+                match *inference.context.lookup_type(head) {
+                    Type::Application(function, argument) => {
+                        arguments.push(argument);
+                        head = function;
+                    }
+                    Type::KindApplication(function, argument) => {
+                        infer_roles(inference, argument, mode.child())?;
+                        head = function;
+                    }
+                    Type::Kinded(inner, kind) => {
+                        infer_roles(inference, kind, mode.child())?;
+                        head = inner;
+                    }
+                    Type::ConstraintOrigin(inner, _) => {
+                        head = inner;
+                    }
+                    _ => break,
+                }
+            }
+            arguments.reverse();
 
-            let is_type_variable =
-                matches!(*inference.context.lookup_type(function_id), Type::Rigid(_, _, _));
-
-            infer_roles(inference, function, mode.child())?;
-            infer_roles(inference, argument, mode.argument_child(is_type_variable))?;
+            match *inference.context.lookup_type(head) {
+                Type::Constructor(file_id, item_id) => {
+                    if let Some(ctor_roles) = toolkit::lookup_file_roles(
+                        inference.state,
+                        inference.context,
+                        file_id,
+                        item_id,
+                    )? {
+                        for (index, &argument) in arguments.iter().enumerate() {
+                            let ctor_role =
+                                ctor_roles.get(index).copied().unwrap_or(Role::Nominal);
+                            match ctor_role {
+                                Role::Phantom => {}
+                                Role::Representational => {
+                                    infer_roles(inference, argument, mode.child())?;
+                                }
+                                Role::Nominal => {
+                                    infer_roles(inference, argument, mode.constrained_child())?;
+                                }
+                            }
+                        }
+                        return Ok(());
+                    }
+                    for argument in arguments {
+                        infer_roles(inference, argument, mode.child())?;
+                    }
+                }
+                Type::Rigid(_, _, _) => {
+                    infer_roles(inference, head, mode.child())?;
+                    for argument in arguments {
+                        infer_roles(inference, argument, mode.argument_child(true))?;
+                    }
+                }
+                _ => {
+                    infer_roles(inference, head, mode.child())?;
+                    for argument in arguments {
+                        infer_roles(inference, argument, mode.child())?;
+                    }
+                }
+            }
         }
 
         Type::Constrained(constraint, inner) => {

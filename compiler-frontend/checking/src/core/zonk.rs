@@ -166,10 +166,14 @@ where
     let mut expressions = mem::take(&mut state.checked.tree.arena.expressions);
     for (_, expression) in expressions.iter_mut() {
         expression.type_id = zonk(state, context, expression.type_id)?;
-        if let crate::tree::ExpressionKind::EvidenceApplication { constraint, .. } =
-            &mut expression.kind
-        {
-            *constraint = zonk(state, context, *constraint)?;
+        match &mut expression.kind {
+            crate::tree::ExpressionKind::EvidenceApplication { constraint, .. } => {
+                *constraint = zonk(state, context, *constraint)?;
+            }
+            crate::tree::ExpressionKind::TypeApplication { argument, .. } => {
+                *argument = zonk(state, context, *argument)?;
+            }
+            _ => {}
         }
     }
     state.checked.tree.arena.expressions = expressions;

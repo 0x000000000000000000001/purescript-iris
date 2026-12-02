@@ -1322,7 +1322,17 @@ where
         Ok(binders.append(self.arena.hardline().append(guarded_expression).nest(2)))
     }
 
+    fn unwrap_type_applications(&self, mut expression_id: ExpressionId) -> ExpressionId {
+        while let ExpressionKind::TypeApplication { function, .. } =
+            self.checked.tree[expression_id].kind
+        {
+            expression_id = function;
+        }
+        expression_id
+    }
+
     fn expression_requires_body_break(&self, expression_id: ExpressionId) -> bool {
+        let expression_id = self.unwrap_type_applications(expression_id);
         matches!(
             &self.checked.tree[expression_id].kind,
             ExpressionKind::IfThenElse { .. } | ExpressionKind::Case { .. }
@@ -1330,6 +1340,7 @@ where
     }
 
     fn expression_is_block_argument(&self, expression_id: ExpressionId) -> bool {
+        let expression_id = self.unwrap_type_applications(expression_id);
         matches!(
             &self.checked.tree[expression_id].kind,
             ExpressionKind::EvidenceAbstraction { .. }
@@ -1471,6 +1482,7 @@ where
         evidence_names: &mut EvidenceNames,
         type_pretty: &mut TypePrettyState<'context, Q>,
     ) -> QueryResult<Doc<'arena>> {
+        let expression_id = self.unwrap_type_applications(expression_id);
         let expression = &self.checked.tree[expression_id];
         let precedence = match &expression.kind {
             ExpressionKind::EvidenceAbstraction { .. }
@@ -1505,6 +1517,7 @@ where
         evidence_names: &mut EvidenceNames,
         type_pretty: &mut TypePrettyState<'context, Q>,
     ) -> QueryResult<Doc<'arena>> {
+        let expression_id = self.unwrap_type_applications(expression_id);
         let expression = &self.checked.tree[expression_id];
         match &expression.kind {
             ExpressionKind::Error => Ok(self.arena.text("<error>")),
@@ -1697,6 +1710,12 @@ where
                     Ok(breakable_continuation(self.arena, function, argument))
                 }
             }
+            ExpressionKind::TypeApplication { function, .. } => self.expression_unparenthesized(
+                *function,
+                allow_block_argument,
+                evidence_names,
+                type_pretty,
+            ),
             ExpressionKind::EvidenceApplication { function, evidence, .. } => {
                 let function = self.expression_at(
                     *function,

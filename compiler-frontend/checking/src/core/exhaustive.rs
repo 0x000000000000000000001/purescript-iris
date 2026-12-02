@@ -1262,22 +1262,35 @@ where
     check_exhaustiveness_core(state, context, pattern_types, unconditional)
 }
 
-/// Returns `true` if any alternative in a conditional guard set is trivially true.
 fn has_trivially_true_alternative<Q>(
     context: &CheckContext<Q>,
     pattern_guarded: &[lowering::PatternGuarded],
-) -> bool
+) -> QueryResult<bool>
 where
     Q: ExternalQueries,
 {
-    pattern_guarded.iter().any(|pg| {
-        !pg.pattern_guards.is_empty()
-            && pg.pattern_guards.iter().all(|g| is_trivially_true_guard(context, g))
-    })
+    for pg in pattern_guarded {
+        if pg.pattern_guards.is_empty() {
+            continue;
+        }
+        let mut all_true = true;
+        for g in pg.pattern_guards.iter() {
+            if !is_trivially_true_guard(context, g)? {
+                all_true = false;
+                break;
+            }
+        }
+        if all_true {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// Returns `true` if the guard is `true` or `otherwise` from `Data.Boolean`.
-fn is_trivially_true_guard<Q>(context: &CheckContext<Q>, guard: &lowering::PatternGuard) -> bool
+fn is_trivially_true_guard<Q>(
+    context: &CheckContext<Q>,
+    guard: &lowering::PatternGuard,
+) -> QueryResult<bool>
 where
     Q: ExternalQueries,
 {
@@ -1285,9 +1298,9 @@ where
         return is_irrefutable_binder(context, binder_id);
     }
     let Some(expression_id) = guard.expression else {
-        return false;
+        return Ok(false);
     };
-    is_trivially_true_expression(context, expression_id)
+    Ok(is_trivially_true_expression(context, expression_id))
 }
 
 fn is_trivially_true_expression<Q>(
@@ -1313,21 +1326,66 @@ where
     }
 }
 
-fn is_irrefutable_binder<Q>(context: &CheckContext<Q>, binder_id: lowering::BinderId) -> bool
+fn is_irrefutable_binder<Q>(
+    context: &CheckContext<Q>,
+    binder_id: lowering::BinderId,
+) -> QueryResult<bool>
 where
     Q: ExternalQueries,
 {
     let Some(kind) = context.lowered.tree.get_binder_kind(binder_id) else {
-        return false;
+        return Ok(false);
     };
     match kind {
-        lowering::BinderKind::Variable { .. } | lowering::BinderKind::Wildcard => true,
+        lowering::BinderKind::Variable { .. } | lowering::BinderKind::Wildcard => Ok(true),
         lowering::BinderKind::Named { binder, .. }
         | lowering::BinderKind::Parenthesized { parenthesized: binder }
-        | lowering::BinderKind::Typed { binder, .. } => {
-            binder.is_some_and(|binder| is_irrefutable_binder(context, binder))
+        | lowering::BinderKind::Typed { binder, .. } => match binder {
+            Some(binder) => is_irrefutable_binder(context, *binder),
+            None => Ok(false),
+        },
+        lowering::BinderKind::Record { record } => {
+            for item in record.iter() {
+                match item {
+                    lowering::BinderRecordItem::RecordField { value, .. } => {
+                        let Some(value) = value else {
+                            return Ok(false);
+                        };
+                        if !is_irrefutable_binder(context, *value)? {
+                            return Ok(false);
+                        }
+                    }
+                    lowering::BinderRecordItem::RecordPun { .. } => {}
+                }
+            }
+            Ok(true)
         }
-        _ => false,
+        lowering::BinderKind::Constructor {
+            resolution: Some((file_id, term_id)),
+            arguments,
+        } => {
+            let is_single_ctor = if *file_id == context.id {
+                context
+                    .indexed
+                    .constructor_type(*term_id)
+                    .is_some_and(|type_id| context.indexed.data_constructors(type_id).count() == 1)
+            } else {
+                let indexed = context.queries.indexed(*file_id)?;
+                indexed
+                    .constructor_type(*term_id)
+                    .is_some_and(|type_id| indexed.data_constructors(type_id).count() == 1)
+            };
+            if !is_single_ctor {
+                return Ok(false);
+            }
+            for &arg in arguments.iter() {
+                if !is_irrefutable_binder(context, arg)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -1349,7 +1407,7 @@ where
         match guarded {
             Some(lowering::GuardedExpression::Unconditional { .. }) | None => {}
             Some(lowering::GuardedExpression::Conditionals { pattern_guarded }) => {
-                if !has_trivially_true_alternative(context, pattern_guarded) {
+                if !has_trivially_true_alternative(context, pattern_guarded)? {
                     continue;
                 }
             }

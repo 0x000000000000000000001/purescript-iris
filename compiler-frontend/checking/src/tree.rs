@@ -375,6 +375,7 @@ pub enum ExpressionKind {
     RecordPun { source: lowering::RecordPunId, resolution: VariableResolution },
     Section { binder: BinderId },
     TermApplication { function: ExpressionId, argument: ExpressionId },
+    TypeApplication { function: ExpressionId, argument: TypeId },
     EvidenceApplication { function: ExpressionId, evidence: EvidenceVarId, constraint: TypeId },
     EvidenceAbstraction { binder: EvidenceBinderId, expression: ExpressionId },
     Lambda { binders: Arc<[BinderId]>, expression: ExpressionId },

@@ -190,14 +190,21 @@ where
         let checked = Arc::clone(&self.checked);
         let mut evidences = Vec::new();
         let mut base = expression;
-        while let checking_tree::ExpressionKind::EvidenceApplication {
-            function,
-            evidence,
-            constraint,
-        } = checked.tree[base].kind
-        {
-            evidences.push((evidence, constraint));
-            base = function;
+        loop {
+            match checked.tree[base].kind {
+                checking_tree::ExpressionKind::EvidenceApplication {
+                    function,
+                    evidence,
+                    constraint,
+                } => {
+                    evidences.push((evidence, constraint));
+                    base = function;
+                }
+                checking_tree::ExpressionKind::TypeApplication { function, .. } => {
+                    base = function;
+                }
+                _ => break,
+            }
         }
         evidences.reverse();
         let resolution = match checked.tree[base].kind {

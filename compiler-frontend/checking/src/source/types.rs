@@ -106,8 +106,16 @@ where
                 return Ok(unknown("missing application function"));
             };
 
-            if let Some(synonym) = synonym::parse_synonym(state, context, *function)? {
-                return synonym::infer_synonym_application(state, context, id, synonym, arguments);
+            if let Some((synonym, all_arguments)) =
+                unwrap_synonym_application(state, context, *function, arguments)?
+            {
+                return synonym::infer_synonym_application(
+                    state,
+                    context,
+                    id,
+                    synonym,
+                    &all_arguments,
+                );
             }
 
             let (mut t, mut k) = infer_kind(state, context, *function)?;
@@ -353,6 +361,44 @@ where
             }
         }
     }
+}
+
+fn unwrap_synonym_application<Q>(
+    state: &mut CheckState,
+    context: &CheckContext<Q>,
+    mut function: lowering::TypeId,
+    trailing_arguments: &[lowering::TypeId],
+) -> QueryResult<Option<(synonym::ParsedSynonym, Vec<lowering::TypeId>)>>
+where
+    Q: ExternalQueries,
+{
+    let mut chunks: Vec<&[lowering::TypeId]> = Vec::new();
+    loop {
+        match context.lowered.tree.get_type_kind(function) {
+            Some(lowering::TypeKind::Parenthesized { parenthesized: Some(inner) }) => {
+                function = *inner;
+            }
+            Some(lowering::TypeKind::ApplicationChain {
+                function: Some(inner_fn),
+                arguments,
+            }) => {
+                chunks.push(arguments);
+                function = *inner_fn;
+            }
+            _ => break,
+        }
+    }
+
+    let Some(synonym) = synonym::parse_synonym(state, context, function)? else {
+        return Ok(None);
+    };
+
+    let mut all_arguments = Vec::new();
+    for chunk in chunks.into_iter().rev() {
+        all_arguments.extend_from_slice(chunk);
+    }
+    all_arguments.extend_from_slice(trailing_arguments);
+    Ok(Some((synonym, all_arguments)))
 }
 
 fn type_hole_bindings<Q>(

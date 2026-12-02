@@ -1718,6 +1718,7 @@ dependencies = [
  "iris-watch-server",
  "itertools 0.15.0",
  "mimalloc",
+ "tcorefn",
  "tracing",
  "tracing-subscriber",
  "usage-rs",
@@ -4066,6 +4067,38 @@ dependencies = [
  "filetime",
  "libc",
  "xattr",
+]
+
+[[package]]
+name = "tcorefn"
+version = "0.1.0"
+dependencies = [
+ "building",
+ "building-types",
+ "checking",
+ "files",
+ "indexing",
+ "iris-diagnostics",
+ "itertools 0.15.0",
+ "la-arena",
+ "lexing",
+ "line-index",
+ "lowering",
+ "num-bigint 0.5.1",
+ "parsing",
+ "prim-constants",
+ "rayon",
+ "resolving",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "smol_str",
+ "stabilizing",
+ "sugar",
+ "syntax",
+ "tempfile",
+ "thiserror",
+ "url",
 ]
 
 [[package]]

@@ -193,7 +193,7 @@ fn check_elaborated_expression_quiet<Q>(
 where
     Q: ExternalQueries,
 {
-    let inferred = application::instantiate_expression(state, context, inferred)?;
+    let inferred = application::instantiate_expression_without_type_app(state, context, inferred)?;
     unification::subtype(state, context, inferred.type_id, expected)?;
     Ok(inferred)
 }
@@ -250,7 +250,8 @@ where
     let ElaboratedExpression { type_id, expression } = if remaining_sections.is_empty() {
         check_expected_expression(state, context, current, |state, expected| {
             let inferred = infer_expression_core(state, context, expression)?;
-            let inferred = application::instantiate_expression(state, context, inferred)?;
+            let inferred =
+                application::instantiate_expression_without_type_app(state, context, inferred)?;
             unification::subtype(state, context, inferred.type_id, expected)?;
             Ok(inferred)
         })?
